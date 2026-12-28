@@ -886,12 +886,23 @@ export class GameEngine {
     this.events.emit('saveChange', { save: this.progression.getData() });
   }
 
-  public setFrameRateCap(fps: 0 | 45 | 60): void {
+  public setFrameRateCap(fps: 0 | 30 | 45 | 60): void {
     this.gameLoop?.setFrameRateCap(fps);
     const cur = this.progression.getData().settings;
     if (cur.frameRateCap !== fps) {
       this.progression.updateSettings({ ...cur, frameRateCap: fps });
     }
+  }
+
+  public getPacingInfo(capOverride?: number) {
+    return (
+      this.gameLoop?.getPacingInfo(capOverride) ?? {
+        capFps: capOverride ?? this.progression.getData().settings.frameRateCap,
+        detectedRefreshHz: 0,
+        uniformForCap: true,
+        note: 'Measuring display refresh rate...',
+      }
+    );
   }
 
   public exportSaveJson(): string {

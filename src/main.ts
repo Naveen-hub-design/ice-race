@@ -28,7 +28,8 @@ interface IceboundDebugHandle {
   getSnapshot: () => EngineSnapshot;
   setQualityTier: (tier: 'ULTRA' | 'HIGH' | 'MEDIUM' | 'LOW') => void;
   setAutoAdjustEnabled: (enabled: boolean) => void;
-  setFrameRateCap: (cap: 0 | 45 | 60) => void;
+  setFrameRateCap: (cap: 0 | 30 | 45 | 60) => void;
+  getPacingInfo: (cap?: number) => ReturnType<GameEngine['getPacingInfo']>;
   setAtmospherePreset: (id: 'golden-sunset' | 'crisp-sunrise' | 'polar-twilight') => void;
   setAtmosphereSmooth: (id: 'golden-sunset' | 'crisp-sunrise' | 'polar-twilight', durationSec?: number) => void;
   setWeather: (id: WeatherStateId, instant?: boolean, durationSec?: number) => void;
@@ -150,6 +151,7 @@ async function bootstrap(): Promise<void> {
     onSelectVehicle: (variantId) => engine.selectVehicle(variantId),
     onSaveCustomization: (variantId, custom) => engine.saveCustomization(variantId, custom),
     onApplySettings: (settings) => engine.applySettings(settings),
+    onGetPacingInfo: (cap) => engine.getPacingInfo(cap),
     onExportSave: () => engine.exportSaveJson(),
     onImportSave: (json) => engine.importSaveJson(json),
     onUiCue: (kind) => engine.playUiCue(kind),
@@ -293,6 +295,7 @@ async function bootstrap(): Promise<void> {
       setQualityTier: (tier) => engine.setQualityTier(tier),
       setAutoAdjustEnabled: (enabled) => engine.setAutoAdjustEnabled(enabled),
       setFrameRateCap: (cap) => engine.setFrameRateCap(cap),
+      getPacingInfo: (cap) => engine.getPacingInfo(cap),
       setAtmospherePreset: (id) => engine.setAtmospherePreset(id),
       setAtmosphereSmooth: (id, dur) => engine.setAtmosphereSmooth(id, dur),
       setWeather: (id, instant, dur) => engine.setWeather(id, instant, dur),

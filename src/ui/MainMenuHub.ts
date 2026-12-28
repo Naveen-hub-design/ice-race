@@ -37,6 +37,7 @@ export interface MainMenuHubCallbacks {
   onSelectVehicle: (variantId: VehicleVariantId) => boolean;
   onSaveCustomization: (variantId: VehicleVariantId, custom: VehicleCustomization) => VehicleCustomization;
   onApplySettings: (settings: GameSettings) => void;
+  onGetPacingInfo?: (cap?: number) => { uniformForCap: boolean; note: string };
   onExportSave: () => string;
   onImportSave: (json: string) => boolean;
   onUiCue: (kind: 'click' | 'select' | 'customize' | 'transition') => void;
@@ -476,15 +477,22 @@ export class MainMenuHub {
               ).join('')}
             </div>
             <div class="race-group-label" style="margin-top:6px;">FRAME RATE CAP</div>
-            <div class="segmented-row cols-3">
+            <div class="segmented-row cols-4">
               ${([
                 [60, '60 FPS'],
                 [45, '45 FPS'],
+                [30, '30 FPS'],
                 [0, 'Uncapped'],
               ] as const).map(
                 ([cap, lbl]) => `<button type="button" class="ui-btn${s.frameRateCap === cap ? ' is-active' : ''}" data-set-fps="${cap}" data-testid="set-fps-${cap}">${lbl}</button>`,
               ).join('')}
             </div>
+            ${(() => {
+              const pInfo = this.callbacks.onGetPacingInfo?.(s.frameRateCap);
+              if (!pInfo?.note) return '';
+              const tone = pInfo.uniformForCap ? 'opacity:0.78;' : 'color:#ffc87a;';
+              return `<div class="cap-val" data-testid="fps-pacing-note" style="font-size:10px;line-height:1.35;margin-top:4px;${tone}">${escapeHtml(pInfo.note)}</div>`;
+            })()}
             <label class="control-row"><span>VSync (Browser rAF Sync)</span><input type="checkbox" data-set-bool="vsync" ${s.vsync ? 'checked' : ''} /></label>
             <label class="control-row"><span>Motion & Shake Effects</span><input type="checkbox" data-set-bool="motionEffects" ${s.motionEffects ? 'checked' : ''} /></label>
             <div class="control-row"><span>Language</span><span class="cap-val">English (en)</span></div>
@@ -546,7 +554,7 @@ export class MainMenuHub {
     this.element.querySelectorAll<HTMLButtonElement>('[data-set-fps]').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.callbacks.onUiCue('select');
-        commit({ ...this.saveData.settings, frameRateCap: Number(btn.dataset['setFps']) as 0 | 45 | 60 });
+        commit({ ...this.saveData.settings, frameRateCap: Number(btn.dataset['setFps']) as 0 | 30 | 45 | 60 });
         this.render();
       });
     });
