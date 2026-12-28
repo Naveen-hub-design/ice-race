@@ -10,6 +10,7 @@ export interface GameSettings {
   resolutionPreset: ResolutionPresetId;
   renderScale: number; // 0.5..1.0
   vsync: boolean;
+  frameRateCap: 0 | 45 | 60;
   cameraMode: 'chase-near' | 'chase-far' | 'hood';
   motionEffects: boolean;
   snowIntensity: number; // 0.25..1.5
@@ -25,6 +26,7 @@ export const DEFAULT_GAME_SETTINGS: GameSettings = {
   resolutionPreset: 'auto',
   renderScale: 1.0,
   vsync: true,
+  frameRateCap: 60,
   cameraMode: 'chase-near',
   motionEffects: true,
   snowIntensity: 1.0,
@@ -34,6 +36,7 @@ export const DEFAULT_GAME_SETTINGS: GameSettings = {
 const VALID_TIERS = new Set<string>(['LOW', 'MEDIUM', 'HIGH', 'ULTRA']);
 const VALID_RES = new Set<string>(['auto', '720p', '1080p', '1440p', '2160p']);
 const VALID_CAM = new Set<string>(['chase-near', 'chase-far', 'hood']);
+const VALID_FPS_CAPS = new Set<number>([0, 45, 60]);
 
 function clampNum(v: unknown, min: number, max: number, fallback: number): number {
   if (typeof v !== 'number' || !Number.isFinite(v)) return fallback;
@@ -55,6 +58,9 @@ export function sanitizeSettings(raw: Partial<GameSettings> | undefined): GameSe
       : DEFAULT_GAME_SETTINGS.resolutionPreset,
     renderScale: clampNum(raw.renderScale, 0.5, 1.0, DEFAULT_GAME_SETTINGS.renderScale),
     vsync: typeof raw.vsync === 'boolean' ? raw.vsync : DEFAULT_GAME_SETTINGS.vsync,
+    frameRateCap: VALID_FPS_CAPS.has(Number(raw.frameRateCap))
+      ? (Number(raw.frameRateCap) as 0 | 45 | 60)
+      : DEFAULT_GAME_SETTINGS.frameRateCap,
     cameraMode: VALID_CAM.has(String(raw.cameraMode))
       ? (raw.cameraMode as GameSettings['cameraMode'])
       : DEFAULT_GAME_SETTINGS.cameraMode,

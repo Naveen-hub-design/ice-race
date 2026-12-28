@@ -174,12 +174,22 @@ export class AlpineWorldScene implements Disposable {
     );
     this.scene.add(this.trackBuild.group);
 
-    // 6. Real planar-reflected frozen lake
+    // 6. Real planar-reflected frozen lake (skip high-overdraw particles during mirror pass)
+    let savedParticlesVis = true;
     this.frozenLake = new FrozenLakeSystem(
       this.terrain,
       preset,
       profile,
       this.atmosphere.sunDirection,
+      {
+        onBeforeReflect: () => {
+          savedParticlesVis = this.envParticlesVisible;
+          if (savedParticlesVis) this.setEnvParticlesVisible(false);
+        },
+        onAfterReflect: () => {
+          if (savedParticlesVis) this.setEnvParticlesVisible(true);
+        },
+      },
     );
     this.scene.add(this.frozenLake.group);
 
@@ -424,50 +434,67 @@ export class AlpineWorldScene implements Disposable {
 
       const positions = layer.points.geometry.attributes['position'];
       if (!positions) continue;
+      const arr = positions.array as Float32Array;
+      const vels = layer.velocities;
       const span = layer.radiusXZ * 2;
       const baseWindX = windDirX * windSpeed * layer.windScale;
       const baseWindZ = windDirZ * windSpeed * layer.windScale;
+      const vyMul = 0.85 + 0.45 * opScale;
+      const camX = cameraPosition.x;
+      const camY = cameraPosition.y;
+      const camZ = cameraPosition.z;
+      const minY = camY + layer.bottomY;
+      const maxY = camY + layer.topY;
+      const maxX = camX + layer.radiusXZ;
+      const minX = camX - layer.radiusXZ;
+      const maxZ = camZ + layer.radiusXZ;
+      const minZ = camZ - layer.radiusXZ;
+      const wakeOn = wakeEnabled && vehicleWake !== null && vehicleWake !== undefined;
+      const wakeX = wakeOn ? vehicleWake!.x : 0;
+      const wakeY = wakeOn ? vehicleWake!.y : 0;
+      const wakeZ = wakeOn ? vehicleWake!.z : 0;
+      const wakePow = wakeOn ? Math.min(1.0, vehicleWake!.speedMps / 22) * 18.0 * dt : 0;
 
       for (let i = 0; i < targetDraw; i++) {
-        const vx = baseWindX + (layer.velocities[i * 3] ?? 1.2) * 0.35;
-        const vy = (layer.velocities[i * 3 + 1] ?? -1.2) * (0.85 + 0.45 * opScale);
-        const vz = baseWindZ + (layer.velocities[i * 3 + 2] ?? 0.4) * 0.35;
-        let x = positions.getX(i) + vx * dt;
-        let y = positions.getY(i) + vy * dt;
-        let z = positions.getZ(i) + vz * dt;
+        const i3 = i * 3;
+        const vx = baseWindX + vels[i3]! * 0.35;
+        const vy = vels[i3 + 1]! * vyMul;
+        const vz = baseWindZ + vels[i3 + 2]! * 0.35;
+        let x = arr[i3]! + vx * dt;
+        let y = arr[i3 + 1]! + vy * dt;
+        let z = arr[i3 + 2]! + vz * dt;
 
-        // Localized vehicle snow disturbance wake (pushes near-field flakes outward & slightly up)
-        if (wakeEnabled && vehicleWake) {
-          const dx = x - vehicleWake.x;
-          const dy = y - vehicleWake.y;
-          const dz = z - vehicleWake.z;
+        if (wakeOn) {
+          const dx = x - wakeX;
+          const dy = y - wakeY;
+          const dz = z - wakeZ;
           const dSq = dx * dx + dy * dy + dz * dz;
           if (dSq > 0.04 && dSq < 88.0) {
             const dist = Math.sqrt(dSq);
-            const push = ((1 - dist / 9.4) * Math.min(1.0, vehicleWake.speedMps / 22) * 18.0) * dt;
+            const push = (1 - dist / 9.4) * wakePow;
             x += (dx / dist) * push;
             y += push * 0.45;
             z += (dz / dist) * push;
           }
         }
 
-        // Push flakes directly away from camera near-plane so no giant soft disc blocks the lens.
-        const cdx = x - cameraPosition.x;
-        const cdy = y - cameraPosition.y;
-        const cdz = z - cameraPosition.z;
-        const cdSq = cdx * cdx + cdy * cdy + cdz * cdz;
-        if (cdSq < 18.0) {
+        const cdx = x - camX;
+        const cdy = y - camY;
+        const cdz = z - camZ;
+        if (cdx * cdx + cdy * cdy + cdz * cdz < 18.0) {
           x += windDirX * 12.0 + (cdx >= 0 ? 5.0 : -5.0);
           z += windDirZ * 12.0 + (cdz >= 0 ? 5.0 : -5.0);
         }
 
-        if (y < cameraPosition.y + layer.bottomY) y = cameraPosition.y + layer.topY;
-        if (x > cameraPosition.x + layer.radiusXZ) x -= span;
-        if (x < cameraPosition.x - layer.radiusXZ) x += span;
-        if (z > cameraPosition.z + layer.radiusXZ) z -= span;
-        if (z < cameraPosition.z - layer.radiusXZ) z += span;
+        if (y < minY) y = maxY;
+        if (x > maxX) x -= span;
+        else if (x < minX) x += span;
+        if (z > maxZ) z -= span;
+        else if (z < minZ) z += span;
 
-        positions.setXYZ(i, x, y, z);
+        arr[i3] = x;
+        arr[i3 + 1] = y;
+        arr[i3 + 2] = z;
       }
       positions.needsUpdate = true;
     }

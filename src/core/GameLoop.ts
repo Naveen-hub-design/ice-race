@@ -23,6 +23,7 @@ export class GameLoop {
   private accumulatorSeconds = 0;
   private elapsedSeconds = 0;
   private totalFixedSteps = 0;
+  private frameRateCap = 0;
 
   constructor(callbacks: GameLoopCallbacks, options: GameLoopOptions) {
     this.callbacks = callbacks;
@@ -35,6 +36,18 @@ export class GameLoop {
 
   public get fixedStepCount(): number {
     return this.totalFixedSteps;
+  }
+
+  public getFrameRateCap(): number {
+    return this.frameRateCap;
+  }
+
+  /**
+   * Limits rendered frames per second (e.g., 60 or 45 FPS) without wasting
+   * GPU work on skipped rAF ticks. Pass 0 for uncapped / display rAF sync.
+   */
+  public setFrameRateCap(fps: number): void {
+    this.frameRateCap = Number.isFinite(fps) && fps > 0 ? Math.max(15, Math.min(240, Math.round(fps))) : 0;
   }
 
   public start(): void {
@@ -83,7 +96,17 @@ export class GameLoop {
   private readonly tick = (timestampMs: number): void => {
     if (!this.running) return;
 
-    const deltaSeconds = Math.max(0, (timestampMs - this.lastTimestampMs) / 1000);
+    const elapsedMs = timestampMs - this.lastTimestampMs;
+    if (this.frameRateCap > 0) {
+      const minIntervalMs = 1000 / this.frameRateCap;
+      // 1.5ms tolerance aligns cleanly with 60/120/144 Hz vsync intervals.
+      if (elapsedMs < minIntervalMs - 1.5) {
+        this.rafId = requestAnimationFrame(this.tick);
+        return;
+      }
+    }
+
+    const deltaSeconds = Math.max(0, elapsedMs / 1000);
     this.lastTimestampMs = timestampMs;
 
     try {

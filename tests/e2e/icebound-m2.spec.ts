@@ -151,7 +151,7 @@ test.describe('ICEBOUND M2 Alpine Valley & Frozen Lake', () => {
     const ultraSnap = await getSnap();
     expect(ultraSnap.world.shadows.csmActive).toBe(true);
     expect(ultraSnap.world.shadows.cascadeCount).toBe(4);
-    expect(ultraSnap.world.shadows.mapSize).toBe(4096);
+    expect(ultraSnap.world.shadows.mapSize).toBe(3072);
     expect(ultraSnap.world.lake.planarActive).toBe(true);
     expect(ultraSnap.performance.triangles).toBeGreaterThan(lowSnap.performance.triangles);
     await page.screenshot({ path: 'test-results/m2-profile-ultra.png' });

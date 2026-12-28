@@ -27,6 +27,8 @@ import '@/ui/styles.css';
 interface IceboundDebugHandle {
   getSnapshot: () => EngineSnapshot;
   setQualityTier: (tier: 'ULTRA' | 'HIGH' | 'MEDIUM' | 'LOW') => void;
+  setAutoAdjustEnabled: (enabled: boolean) => void;
+  setFrameRateCap: (cap: 0 | 45 | 60) => void;
   setAtmospherePreset: (id: 'golden-sunset' | 'crisp-sunrise' | 'polar-twilight') => void;
   setAtmosphereSmooth: (id: 'golden-sunset' | 'crisp-sunrise' | 'polar-twilight', durationSec?: number) => void;
   setWeather: (id: WeatherStateId, instant?: boolean, durationSec?: number) => void;
@@ -289,6 +291,8 @@ async function bootstrap(): Promise<void> {
     window.__ICEBOUND__ = {
       getSnapshot: () => engine.getSnapshot(),
       setQualityTier: (tier) => engine.setQualityTier(tier),
+      setAutoAdjustEnabled: (enabled) => engine.setAutoAdjustEnabled(enabled),
+      setFrameRateCap: (cap) => engine.setFrameRateCap(cap),
       setAtmospherePreset: (id) => engine.setAtmospherePreset(id),
       setAtmosphereSmooth: (id, dur) => engine.setAtmosphereSmooth(id, dur),
       setWeather: (id, instant, dur) => engine.setWeather(id, instant, dur),

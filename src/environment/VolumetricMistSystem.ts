@@ -38,23 +38,25 @@ const MistSheetShader = {
     ${GLSL_NOISE_CORE}
 
     void main() {
+      float camDist = length(vWorldPos - cameraPosition);
+      if (camDist > 760.0) discard;
+
       // Soft elliptical fade preventing hard sheet edges.
       vec2 centered = (vUv - 0.5) * 2.0;
       float rad = length(centered);
       float radialMask = 1.0 - smoothstep(0.32, 0.98, rad);
       if (radialMask <= 0.002) discard;
 
-      // Wind-advected layered FBM wisp density.
+      // Wind-advected layered noise wisps (3 octaves total for low overdraw ALU cost).
       vec2 windUv = vUv * 3.4 + vec2(uTime * 0.022 + uSeedOffset, -uTime * 0.009 + uSeedOffset * 0.6);
-      float n1 = ib_fbm(windUv, 3);
-      float n2 = ib_fbm(windUv * 1.9 - vec2(uTime * 0.012, uTime * 0.016), 2);
+      float n1 = ib_fbm(windUv, 2);
+      float n2 = ib_noise2(windUv * 1.9 - vec2(uTime * 0.012, uTime * 0.016));
       float wisp = smoothstep(0.36, 0.82, n1 * 0.68 + n2 * 0.44);
 
       vec3 viewDir = normalize(vWorldPos - cameraPosition);
       float sunAlign = clamp(dot(viewDir, normalize(uSunDirection)), 0.0, 1.0);
       vec3 litMist = mix(uMistColor, uSunColor * 1.15, pow(sunAlign, 4.0) * 0.55);
 
-      float camDist = length(vWorldPos - cameraPosition);
       float nearFade = smoothstep(10.0, 38.0, camDist);
 
       float alpha = radialMask * wisp * uOpacity * nearFade;

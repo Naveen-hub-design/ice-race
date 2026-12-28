@@ -97,7 +97,8 @@ test.describe('ICEBOUND Critical Fix — Vehicle Rollover & Recovery', () => {
       api.teleportVehicle(cp1.x, cp1.y + 1.5, cp1.z, 0);
       api.stepRaceManual(35, { throttle: 1, brake: 0, steer: 0, handbrake: false, nitroRequested: false });
       api.setVehicleOrientation(0, Math.PI / 2, 0);
-      api.stepRaceManual(40, idle);
+      // Step just past 0.45s banner prompt (well below 2.2s auto-recovery threshold)
+      api.stepRaceManual(32, idle);
     }, IDLE);
 
     const overturnedSnap = await getSnap();
@@ -109,8 +110,9 @@ test.describe('ICEBOUND Critical Fix — Vehicle Rollover & Recovery', () => {
     expect(overturnedSnap.vehicle.isOverturned).toBe(true);
     expect(overturnedDiag!.chassisUpY).toBeLessThan(0.2);
     await expect(page.getByTestId('rollover-banner')).toBeVisible();
-    await page.waitForTimeout(200);
+    // Capture immediately while still overturned (and assert still tilted on side!)
     await page.screenshot({ path: 'test-results/recovery-overturned.png' });
+    expect((await getDiag())!.chassisUpY).toBeLessThan(0.25);
 
     const preRecoveryLap = overturnedSnap.lap.currentLap;
     const preRecoveryCp = overturnedSnap.lap.checkpointsPassed;
@@ -118,24 +120,31 @@ test.describe('ICEBOUND Critical Fix — Vehicle Rollover & Recovery', () => {
 
     // 2. Pause-menu R guard
     await page.keyboard.press('Escape');
-    await page.waitForTimeout(150);
+    await page.waitForTimeout(100);
     expect((await getSnap()).paused).toBe(true);
     const countBeforePauseR = (await getSnap()).vehicle.recoveryCount;
     await page.keyboard.press('KeyR');
-    await page.waitForTimeout(150);
+    await page.waitForTimeout(100);
     expect((await getSnap()).vehicle.recoveryCount).toBe(countBeforePauseR);
     await page.keyboard.press('Escape');
-    await page.waitForTimeout(150);
+    await page.waitForTimeout(60);
 
-    // 3. Recovery position & physics wireframe diagnostic capture
-    await page.evaluate(() => {
-      (window as unknown as { __ICEBOUND__: RecoveryApi }).__ICEBOUND__.setPhysicsDebugVisible(true);
-    });
+    // 3. Re-place cleanly on its side right before manual KeyR so slow PNG encoding cannot race the 2.2s auto-recovery
+    const countBeforeManualR = await page.evaluate((idle) => {
+      const api = (window as unknown as { __ICEBOUND__: RecoveryApi }).__ICEBOUND__;
+      api.stepRaceManual(120, idle); // ensure any auto-recovery cooldown/stabilization window has fully ended
+      const cp1 = api.getCheckpoints()[1]!;
+      api.teleportVehicle(cp1.x, cp1.y + 1.5, cp1.z, 0);
+      api.setVehicleOrientation(0, Math.PI / 2, 0);
+      api.stepRaceManual(25, idle);
+      api.setPhysicsDebugVisible(true);
+      return api.getSnapshot().vehicle.recoveryCount;
+    }, IDLE);
     await page.keyboard.press('KeyR');
-    await page.waitForTimeout(150);
+    await page.waitForTimeout(120);
     const diagImmed = await getDiag();
     const afterManual = await getSnap();
-    expect(afterManual.vehicle.recoveryCount).toBeGreaterThan(countBeforePauseR);
+    expect(afterManual.vehicle.recoveryCount).toBe(countBeforeManualR + 1);
     expect(diagImmed!.chassisUpY).toBeGreaterThan(0.95);
     expect(diagImmed!.isOverturned).toBe(false);
     expect(diagImmed!.groundHitY).not.toBeNull();

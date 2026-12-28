@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
@@ -19,14 +20,14 @@ import type { GraphicsCapabilities, RenderPipelineStatus } from '@/rendering/typ
  * 3D shadow-map volumetric ray marching.
  */
 const GodRaysShader = {
-  name: 'IceboundGodRaysShader',
+  name: 'IceboundGodRaysHalfResShader',
   uniforms: {
     tDiffuse: { value: null },
     uSunScreenUv: { value: new THREE.Vector2(0.5, 0.6) },
     uSunVisibility: { value: 0.0 },
     uRayColor: { value: new THREE.Color('#ffd4a1') },
     uStrength: { value: 0.34 },
-    uSamples: { value: 14 },
+    uSamples: { value: 12 },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -45,9 +46,14 @@ const GodRaysShader = {
     varying vec2 vUv;
 
     void main() {
-      vec4 base = texture2D(tDiffuse, vUv);
       if (uSunVisibility <= 0.005 || uSamples <= 0 || uStrength <= 0.001) {
-        gl_FragColor = base;
+        gl_FragColor = vec4(0.0);
+        return;
+      }
+
+      float radialFade = 1.0 - smoothstep(0.12, 1.05, length(vUv - uSunScreenUv));
+      if (radialFade <= 0.002) {
+        gl_FragColor = vec4(0.0);
         return;
       }
 
@@ -56,7 +62,7 @@ const GodRaysShader = {
       float illumDecay = 1.0;
       float accum = 0.0;
 
-      for (int i = 0; i < 20; i++) {
+      for (int i = 0; i < 16; i++) {
         if (i >= uSamples) break;
         sampleUv -= delta;
         vec2 clampedUv = clamp(sampleUv, vec2(0.001), vec2(0.999));
@@ -68,17 +74,18 @@ const GodRaysShader = {
         illumDecay *= 0.91;
       }
 
-      float radialFade = 1.0 - smoothstep(0.12, 1.05, length(vUv - uSunScreenUv));
       float rays = (accum / float(max(uSamples, 1))) * uStrength * uSunVisibility * (0.45 + 0.55 * radialFade);
-      gl_FragColor = vec4(base.rgb + uRayColor * rays * 0.52, base.a);
+      gl_FragColor = vec4(uRayColor * rays * 0.52, 1.0);
     }
   `,
 };
 
 const ColorGradingShader = {
-  name: 'IceboundColorGradingShaderV4',
+  name: 'IceboundColorGradingShaderV5',
   uniforms: {
     tDiffuse: { value: null },
+    tGodRays: { value: null },
+    uGodRaysActive: { value: 0.0 },
     uContrast: { value: 1.03 },
     uSaturation: { value: 1.05 },
     uVignetteStrength: { value: 0.16 },
@@ -96,6 +103,8 @@ const ColorGradingShader = {
   `,
   fragmentShader: /* glsl */ `
     uniform sampler2D tDiffuse;
+    uniform sampler2D tGodRays;
+    uniform float uGodRaysActive;
     uniform float uContrast;
     uniform float uSaturation;
     uniform float uVignetteStrength;
@@ -112,6 +121,9 @@ const ColorGradingShader = {
     void main() {
       vec4 texel = texture2D(tDiffuse, vUv);
       vec3 color = max(texel.rgb, vec3(0.0));
+      if (uGodRaysActive > 0.5) {
+        color += max(texture2D(tGodRays, vUv).rgb, vec3(0.0));
+      }
 
       // Gentle soft-shoulder highlight preservation before OutputPass ACES Filmic curve
       // so sunset sun disc, glowing beacons, and future vehicle headlights/nitro retain hue.
@@ -171,13 +183,17 @@ export class PostProcessingPipeline implements Disposable {
 
   private composer: EffectComposer;
   private renderTarget: THREE.WebGLRenderTarget;
+  private godRaysTarget: THREE.WebGLRenderTarget;
+  private readonly godRaysMaterial: THREE.ShaderMaterial;
+  private readonly godRaysQuad: FullScreenQuad;
   private readonly renderPass: RenderPass;
   private readonly bloomPass: UnrealBloomPass;
-  private readonly godRaysPass: ShaderPass;
   private readonly colorGradingPass: ShaderPass;
   private readonly outputPass: OutputPass;
   private readonly sunProjScratch = new THREE.Vector3();
   private readonly camForwardScratch = new THREE.Vector3();
+  private godRaysEnabled = true;
+  private sunVisibility = 0.0;
 
   private status: RenderPipelineStatus;
   private readonly targetType: 'half-float' | 'unsigned-byte';
@@ -208,24 +224,47 @@ export class PostProcessingPipeline implements Disposable {
       depthBuffer: true,
       stencilBuffer: false,
     });
+    // Half-resolution god-rays buffer slashes HDR texture-tap bandwidth by 4×.
+    this.godRaysTarget = new THREE.WebGLRenderTarget(
+      Math.max(1, Math.round(rtWidth * 0.5)),
+      Math.max(1, Math.round(rtHeight * 0.5)),
+      {
+        type: this.targetType === 'half-float' ? THREE.HalfFloatType : THREE.UnsignedByteType,
+        samples: 0,
+        depthBuffer: false,
+        stencilBuffer: false,
+      },
+    );
+    this.godRaysMaterial = new THREE.ShaderMaterial({
+      uniforms: THREE.UniformsUtils.clone(GodRaysShader.uniforms),
+      vertexShader: GodRaysShader.vertexShader,
+      fragmentShader: GodRaysShader.fragmentShader,
+      depthTest: false,
+      depthWrite: false,
+    });
+    this.godRaysQuad = new FullScreenQuad(this.godRaysMaterial);
 
     this.composer = new EffectComposer(this.renderer, this.renderTarget);
     this.composer.setPixelRatio(options.pixelRatio);
     this.composer.setSize(options.width, options.height);
 
     this.renderPass = new RenderPass(this.scene, this.camera);
-    this.godRaysPass = new ShaderPass(GodRaysShader);
+    // Half-resolution bloom mip chain reduces Gaussian bandwidth ~75% with indistinguishable glow.
     this.bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(options.width, options.height),
+      new THREE.Vector2(
+        Math.max(1, Math.round(options.width * 0.5)),
+        Math.max(1, Math.round(options.height * 0.5)),
+      ),
       options.profile.postProcessing.bloomStrength,
       options.profile.postProcessing.bloomRadius,
       options.profile.postProcessing.bloomThreshold,
     );
     this.colorGradingPass = new ShaderPass(ColorGradingShader);
+    const cgU = this.colorGradingPass.uniforms as Record<string, { value: unknown }>;
+    if (cgU['tGodRays']) cgU['tGodRays'].value = this.godRaysTarget.texture;
     this.outputPass = new OutputPass();
 
     this.composer.addPass(this.renderPass);
-    this.composer.addPass(this.godRaysPass);
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(this.colorGradingPass);
     this.composer.addPass(this.outputPass);
@@ -250,7 +289,7 @@ export class PostProcessingPipeline implements Disposable {
 
   public applyAtmosphere(preset: AtmospherePreset): void {
     this.baseGodRayStrength = preset.godRayStrength;
-    const grU = this.godRaysPass.uniforms as Record<string, { value: unknown }>;
+    const grU = this.godRaysMaterial.uniforms;
     if (grU['uRayColor']?.value instanceof THREE.Color) {
       grU['uRayColor'].value.set(preset.sunScatterColor);
     }
@@ -267,18 +306,22 @@ export class PostProcessingPipeline implements Disposable {
 
   public setGodRayWeatherScale(scale: number): void {
     this.godRayWeatherScale = Math.max(0, Math.min(1.4, Number.isFinite(scale) ? scale : 1.0));
-    const grU = this.godRaysPass.uniforms as Record<string, { value: unknown }>;
+    const grU = this.godRaysMaterial.uniforms;
     if (grU['uStrength']) grU['uStrength'].value = this.baseGodRayStrength * this.godRayWeatherScale;
   }
 
   public updateSunScreenProjection(sunDirection: THREE.Vector3): void {
-    if (!this.godRaysPass.enabled) return;
+    if (!this.godRaysEnabled) {
+      this.sunVisibility = 0.0;
+      return;
+    }
 
     this.camera.getWorldDirection(this.camForwardScratch);
     const forwardDot = this.camForwardScratch.dot(sunDirection);
-    const grU = this.godRaysPass.uniforms as Record<string, { value: unknown }>;
+    const grU = this.godRaysMaterial.uniforms;
 
     if (forwardDot <= 0.05) {
+      this.sunVisibility = 0.0;
       if (grU['uSunVisibility']) grU['uSunVisibility'].value = 0.0;
       return;
     }
@@ -295,6 +338,7 @@ export class PostProcessingPipeline implements Disposable {
     const edgeDist = Math.max(Math.abs(sx - 0.5), Math.abs(sy - 0.5));
     const onScreenFade = 1.0 - THREE.MathUtils.smoothstep(edgeDist, 0.42, 0.92);
     const vis = THREE.MathUtils.clamp(forwardDot * 1.45, 0, 1) * onScreenFade;
+    this.sunVisibility = vis;
     if (grU['uSunVisibility']) grU['uSunVisibility'].value = vis;
   }
 
@@ -302,8 +346,8 @@ export class PostProcessingPipeline implements Disposable {
     const pp = profile.postProcessing;
     const atmo = profile.atmosphere;
 
-    this.godRaysPass.enabled = pp.enabled && atmo.godRaysEnabled && atmo.godRaySamples > 0;
-    const grU = this.godRaysPass.uniforms as Record<string, { value: number }>;
+    this.godRaysEnabled = pp.enabled && atmo.godRaysEnabled && atmo.godRaySamples > 0;
+    const grU = this.godRaysMaterial.uniforms;
     if (grU['uSamples']) grU['uSamples'].value = atmo.godRaySamples;
 
     this.bloomPass.enabled = pp.enabled && pp.bloomEnabled;
@@ -311,7 +355,7 @@ export class PostProcessingPipeline implements Disposable {
     this.bloomPass.radius = pp.bloomRadius;
     this.bloomPass.threshold = pp.bloomThreshold;
 
-    this.colorGradingPass.enabled = pp.enabled && pp.colorGradingEnabled;
+    this.colorGradingPass.enabled = pp.enabled && (pp.colorGradingEnabled || this.godRaysEnabled);
     const uniforms = this.colorGradingPass.uniforms as Record<string, { value: number }>;
     if (uniforms['uContrast']) uniforms['uContrast'].value = pp.contrast;
     if (uniforms['uSaturation']) uniforms['uSaturation'].value = pp.saturation;
@@ -329,29 +373,64 @@ export class PostProcessingPipeline implements Disposable {
   public resize(width: number, height: number, pixelRatio: number): void {
     const safeWidth = Math.max(1, Math.round(width));
     const safeHeight = Math.max(1, Math.round(height));
+    const halfW = Math.max(1, Math.round(safeWidth * pixelRatio * 0.5));
+    const halfH = Math.max(1, Math.round(safeHeight * pixelRatio * 0.5));
     this.composer.setPixelRatio(pixelRatio);
     this.composer.setSize(safeWidth, safeHeight);
-    this.bloomPass.resolution.set(safeWidth, safeHeight);
+    this.bloomPass.resolution.set(Math.max(1, Math.round(safeWidth * 0.5)), Math.max(1, Math.round(safeHeight * 0.5)));
+    this.godRaysTarget.setSize(halfW, halfH);
   }
 
   public setRenderSize(renderWidth: number, renderHeight: number): void {
     const safeW = Math.max(1, Math.round(renderWidth));
     const safeH = Math.max(1, Math.round(renderHeight));
+    const halfW = Math.max(1, Math.round(safeW * 0.5));
+    const halfH = Math.max(1, Math.round(safeH * 0.5));
     this.composer.setPixelRatio(1);
     this.composer.setSize(safeW, safeH);
-    this.bloomPass.resolution.set(safeW, safeH);
+    this.bloomPass.resolution.set(halfW, halfH);
+    this.godRaysTarget.setSize(halfW, halfH);
   }
 
   public render(): void {
-    if (this.status.postProcessingActive) {
-      this.composer.render();
-    } else {
+    if (!this.status.postProcessingActive) {
       this.renderer.render(this.scene, this.camera);
+      return;
+    }
+
+    const cgU = this.colorGradingPass.uniforms as Record<string, { value: unknown }>;
+    const grStrength = (this.godRaysMaterial.uniforms['uStrength']?.value as number | undefined) ?? 0;
+    const runGodRays = this.godRaysEnabled && this.sunVisibility > 0.005 && grStrength > 0.001;
+
+    if (runGodRays) {
+      // Pre-render the HDR scene into readBuffer? RenderPass populates readBuffer via composer,
+      // so render scene once via renderer into readBuffer? Even simpler: let EffectComposer render!
+      // For exact readBuffer contents before bloom/grading, execute RenderPass + half-res GodRays first.
+      this.renderPass.render(this.renderer, this.composer.writeBuffer, this.composer.readBuffer, 0, false);
+      if (this.godRaysMaterial.uniforms['tDiffuse']) {
+        this.godRaysMaterial.uniforms['tDiffuse'].value = this.composer.readBuffer.texture;
+      }
+      const prevTarget = this.renderer.getRenderTarget();
+      this.renderer.setRenderTarget(this.godRaysTarget);
+      this.godRaysQuad.render(this.renderer);
+      this.renderer.setRenderTarget(prevTarget);
+      if (cgU['uGodRaysActive']) cgU['uGodRaysActive'].value = 1.0;
+
+      // Run remaining passes without double-rendering RenderPass.
+      this.renderPass.enabled = false;
+      this.composer.render();
+      this.renderPass.enabled = true;
+    } else {
+      if (cgU['uGodRaysActive']) cgU['uGodRaysActive'].value = 0.0;
+      this.composer.render();
     }
   }
 
   public dispose(): void {
     this.bloomPass.dispose();
+    this.godRaysQuad.dispose();
+    this.godRaysMaterial.dispose();
+    this.godRaysTarget.dispose();
     this.composer.dispose();
     this.renderTarget.dispose();
   }

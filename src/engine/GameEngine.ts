@@ -486,6 +486,7 @@ export class GameEngine {
         ENGINE_CONFIG.loop,
       );
       this.gameLoop = loop;
+      loop.setFrameRateCap(savedData.settings.frameRateCap);
       this.disposables.add(() => loop.stop());
 
       // Warm up one synchronous frame before fading out loading overlay.
@@ -880,8 +881,17 @@ export class GameEngine {
     }
     this.resolutionPresetId = settings.resolutionPreset;
     this.userRenderScale = settings.renderScale;
+    this.gameLoop?.setFrameRateCap(settings.frameRateCap);
     this.applyDisplaySettings();
     this.events.emit('saveChange', { save: this.progression.getData() });
+  }
+
+  public setFrameRateCap(fps: 0 | 45 | 60): void {
+    this.gameLoop?.setFrameRateCap(fps);
+    const cur = this.progression.getData().settings;
+    if (cur.frameRateCap !== fps) {
+      this.progression.updateSettings({ ...cur, frameRateCap: fps });
+    }
   }
 
   public exportSaveJson(): string {

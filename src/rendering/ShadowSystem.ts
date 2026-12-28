@@ -229,8 +229,8 @@ export class ShadowSystem implements Disposable {
         lightDirection: this.sunDirection.clone().negate().normalize(),
         lightIntensity: preset.sunIntensity,
         lightNear: 1,
-        lightFar: 2200,
-        lightMargin: 220,
+        lightFar: 1300,
+        lightMargin: 140,
         shadowBias: profile.shadows.bias,
         camera: this.camera,
       });

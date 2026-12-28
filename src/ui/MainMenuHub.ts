@@ -475,6 +475,16 @@ export class MainMenuHub {
                 (c) => `<button type="button" class="ui-btn${s.cameraMode === c ? ' is-active' : ''}" data-set-cam="${c}">${c === 'chase-near' ? 'Near' : c === 'chase-far' ? 'Far' : 'Hood'}</button>`,
               ).join('')}
             </div>
+            <div class="race-group-label" style="margin-top:6px;">FRAME RATE CAP</div>
+            <div class="segmented-row cols-3">
+              ${([
+                [60, '60 FPS'],
+                [45, '45 FPS'],
+                [0, 'Uncapped'],
+              ] as const).map(
+                ([cap, lbl]) => `<button type="button" class="ui-btn${s.frameRateCap === cap ? ' is-active' : ''}" data-set-fps="${cap}" data-testid="set-fps-${cap}">${lbl}</button>`,
+              ).join('')}
+            </div>
             <label class="control-row"><span>VSync (Browser rAF Sync)</span><input type="checkbox" data-set-bool="vsync" ${s.vsync ? 'checked' : ''} /></label>
             <label class="control-row"><span>Motion & Shake Effects</span><input type="checkbox" data-set-bool="motionEffects" ${s.motionEffects ? 'checked' : ''} /></label>
             <div class="control-row"><span>Language</span><span class="cap-val">English (en)</span></div>
@@ -530,6 +540,13 @@ export class MainMenuHub {
       btn.addEventListener('click', () => {
         this.callbacks.onUiCue('select');
         commit({ ...this.saveData.settings, cameraMode: btn.dataset['setCam'] as GameSettings['cameraMode'] });
+        this.render();
+      });
+    });
+    this.element.querySelectorAll<HTMLButtonElement>('[data-set-fps]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.callbacks.onUiCue('select');
+        commit({ ...this.saveData.settings, frameRateCap: Number(btn.dataset['setFps']) as 0 | 45 | 60 });
         this.render();
       });
     });

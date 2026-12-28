@@ -280,19 +280,40 @@ export class FrozenLakeSystem implements Disposable {
   private activePreset: AtmospherePreset;
   private activeProfile: GraphicsProfile;
   private activeSunDir = new THREE.Vector3(-0.5, 0.2, -0.8);
+  private forceNextUpdate = true;
+  private framesSinceRender = 0;
+  private readonly frustum = new THREE.Frustum();
+  private readonly projScreenMat = new THREE.Matrix4();
+  private readonly lakeSphere: THREE.Sphere;
+  private readonly lastCamPos = new THREE.Vector3(Infinity, Infinity, Infinity);
+  private readonly lastCamDir = new THREE.Vector3(0, 0, 1);
+  private readonly currCamDir = new THREE.Vector3();
+  private readonly onBeforeReflect?: () => void;
+  private readonly onAfterReflect?: () => void;
 
   constructor(
     terrain: AlpineTerrain,
     preset: AtmospherePreset,
     profile: GraphicsProfile,
     sunDirection: THREE.Vector3,
+    hooks?: { onBeforeReflect?: () => void; onAfterReflect?: () => void },
   ) {
     this.group.name = 'FrozenLakeSystem';
     this.activePreset = preset;
     this.activeProfile = profile;
     this.activeSunDir.copy(sunDirection).normalize();
+    this.onBeforeReflect = hooks?.onBeforeReflect;
+    this.onAfterReflect = hooks?.onAfterReflect;
 
     this.lakeGeometry = this.buildLakeGeometry(terrain);
+    this.lakeSphere = new THREE.Sphere(
+      new THREE.Vector3(
+        ALPINE_WORLD_CONFIG.lakeCenterX,
+        ALPINE_WORLD_CONFIG.lakeLevel + 0.04,
+        ALPINE_WORLD_CONFIG.lakeCenterZ,
+      ),
+      Math.max(ALPINE_WORLD_CONFIG.lakeRadiusX, ALPINE_WORLD_CONFIG.lakeRadiusZ) * 1.32,
+    );
     this.rebuildReflector(profile);
   }
 
@@ -316,6 +337,7 @@ export class FrozenLakeSystem implements Disposable {
   public applyAtmosphere(preset: AtmospherePreset, sunDirection: THREE.Vector3): void {
     this.activePreset = preset;
     this.activeSunDir.copy(sunDirection).normalize();
+    this.forceNextUpdate = true;
     this.syncUniforms();
   }
 
@@ -324,6 +346,7 @@ export class FrozenLakeSystem implements Disposable {
     const prevWidth = this.currentTexWidth;
     const nextSize = this.computeReflectionResolution(profile);
     this.activeProfile = profile;
+    this.forceNextUpdate = true;
 
     if (
       prevPlanar !== profile.reflections.planarEnabled ||
@@ -388,21 +411,43 @@ export class FrozenLakeSystem implements Disposable {
     reflector.onBeforeRender = (renderer, scene, camera, geometry, material, group) => {
       if (!this.planarEnabled) return;
 
+      // Skip when the lake mirror is completely outside the camera frustum.
+      if (this.reflectionRenders > 0) {
+        this.projScreenMat.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+        this.frustum.setFromProjectionMatrix(this.projScreenMat);
+        if (!this.frustum.intersectsSphere(this.lakeSphere)) return;
+      }
+
       const dist = camera.position.distanceTo(lakeCenter);
       if (dist > this.maxDistance && this.reflectionRenders > 0) return;
 
-      const shouldUpdate =
-        this.reflectionRenders === 0 || this.frameCounter % this.updateIntervalFrames === 0;
+      // Distance-adaptive cadence: halve reflection update rate when far from the shoreline.
+      const effectiveInterval = dist > 240 ? this.updateIntervalFrames * 2 : this.updateIntervalFrames;
       this.frameCounter++;
+      this.framesSinceRender++;
 
-      if (!shouldUpdate) return;
+      if (!this.forceNextUpdate && this.reflectionRenders > 0) {
+        if (this.frameCounter % effectiveInterval !== 0) return;
+
+        // Skip redundant re-renders when camera is nearly stationary (refresh every 12 frames for live sky/weather).
+        camera.getWorldDirection(this.currCamDir);
+        const movedSq = camera.position.distanceToSquared(this.lastCamPos);
+        const dirDot = this.currCamDir.dot(this.lastCamDir);
+        if (movedSq < 0.025 && dirDot > 0.99985 && this.framesSinceRender < 12) return;
+      }
 
       const prevAutoUpdate = renderer.shadowMap.autoUpdate;
       renderer.shadowMap.autoUpdate = false;
+      this.onBeforeReflect?.();
       try {
         origOnBeforeRender.call(reflector, renderer, scene, camera, geometry, material, group);
         this.reflectionRenders++;
+        this.framesSinceRender = 0;
+        this.forceNextUpdate = false;
+        this.lastCamPos.copy(camera.position);
+        camera.getWorldDirection(this.lastCamDir);
       } finally {
+        this.onAfterReflect?.();
         renderer.shadowMap.autoUpdate = prevAutoUpdate;
       }
     };

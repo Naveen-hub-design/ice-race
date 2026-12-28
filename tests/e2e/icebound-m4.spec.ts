@@ -92,7 +92,7 @@ test.describe('ICEBOUND M4 Cinematic Lighting & Atmosphere', () => {
     await page.getByTestId('quality-btn-ULTRA').click();
     await page.waitForTimeout(450);
     const ultraSnap = await getSnap();
-    expect(ultraSnap.world.atmosphere.godRaySamples).toBe(16);
+    expect(ultraSnap.world.atmosphere.godRaySamples).toBe(12);
     expect(ultraSnap.world.mist.lakeMistLayers).toBe(3);
     expect(ultraSnap.world.atmosphere.snowParticles).toBe(3200);
 

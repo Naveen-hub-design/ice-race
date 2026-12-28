@@ -1,52 +1,42 @@
-# ICEBOUND — Vehicle Rollover & Recovery Implementation Report
+# ICEBOUND — Vehicle Recovery Implementation Report (Revised Root-Cause Fix)
 
-**Fix Scope:** Critical Bug Fix — Vehicle Rollover Detection & Safe Race-Preserving Recovery  
-**Status:** Complete & Verified (awaiting user approval)  
-**Git Actions:** None (no commits, no pushes; no unrelated milestones modified)
+**Date:** 2026-12-28  
+**Scope:** Critical fix for vehicle overturning, sinking below the visible driving surface, and unreliable post-recovery physics stability.
 
-## 1. Root Cause Analysis
+## 1. Why the Previous Implementation Failed (Verified Root Causes)
 
-Inspection of `VehiclePhysics.ts`, `GameEngine.ts`, `InputController.ts`, `LapTracker.ts`, and `main.ts` identified three root causes behind the stuck overturned vehicle bug:
+1. **Inverted Track Triangle Winding — Entire Visible Track Ribbon Was Backface-Culled (`src/track/TrackBuilder.ts`):**
+   - Previous diagnostic audit proved `ColliderBuilder.ts` wound all `560` physics `trackDeck` triangles **upward** (`deckUpCount: 560, deckDownCount: 0`), while `TrackBuilder.ts` (`indices.push(a, c, b); indices.push(b, c, d);`) wound all **`3,360` visual track triangles downward** (`visUp: 0, visDown: 1967`).
+   - With `FrontSide` rendering, the entire snow/ice track ribbon was **invisible** from above. On land, players drove on an invisible `trackDeck` (`spline.y + 0.16m`) over the depressed carved terrain bed (`spline.y - 0.52m`, a `0.68m` height gap); over the frozen lake, players saw the `FrozenLakeSystem` mesh at `y = 0.0m` while driving `0.44m–0.48m` higher. Side-lying/overturned vehicles visually sank below surrounding snowbank berms (`+0.33m`) and ice.
+2. **Unvalidated Recovery Height Placed Chassis Inside Banked `trackDeck` (`src/physics/VehiclePhysics.ts`):**
+   - The old `recoverToSafePose()` guessed `groundY = Math.max(s.position.y, terrain.getHeight(cx, cz), lakeY) + 1.14`, ignoring track banking (`s.right.y * lat`), `trackDeck` lift (`+0.16m`), and terrain height across the 4 wheel corners.
+   - Live Rapier BVH raycast across `350` track samples showed worst case at sample `172, lat = +6.0m` (`bank = -0.094`): actual collider `hitY = 14.36m`, guessed `recY = 14.78m` → only **`0.42m` origin clearance**, putting the chassis bottom (`-0.59m`) **`0.17m` below the solid physics deck collider** (`0.19m` below visual track).
+3. **Missing Collider Sync, Overlap Checks, `prevVelocity` Reset & Stabilization:**
+   - Read stale `this.currPos` instead of live `body.translation()`.
+   - Never checked Rapier shape overlaps (`world.intersectionsWithShape`) against boundary walls, obstacles, or AI rigid bodies.
+   - Never called `world.propagateModifiedBodyPositionsToColliders()` after `setTranslation`/`setRotation` before running `controller.updateVehicle()`.
+   - Never cleared `this.prevVelocity`, causing a spurious `isColliding = true` spike, bang audio, and impact camera shake immediately post-recovery.
+   - Had no short post-recovery stabilization damping window to resist immediate re-overturning from grazing AI impacts.
+   - `tiltDotThreshold = 0.38` (`~68°`) missed vehicles wedged on a wall/snowbank at `63°–67°`.
+   - Manual `R` / HUD `RESET` presses during cooldown returned silently without user feedback.
+   - `holdGridBrake()` omitted the `Z` velocity component when reporting `lastSpeedMps`.
 
-1. **Destructive Reset Binding:** Both keyboard `KeyR` (`InputController` → `engine.resetVehicle()`) and the HUD `RESET (R)` button (`main.ts` → `engine.resetVehicle(true)`) defaulted to `toStart = true`, calling `vehiclePhysics.resetToStart()` and `lapTracker.reset()` — teleporting the player back to the starting line and wiping lap progress, timer, checkpoints, and nitro instead of recovering on track.
-2. **Incomplete Physical Recovery & Missing Safety Checks:** `resetToNearestTrackPoint()` ignored terrain height and frozen-lake elevation, always placed the car at the exact track centerline without avoiding obstacles or AI opponents, did not reset wheel forces/brakes/steering/angular-velocity/slip/drift/rollover flags, and did not re-settle Rapier wheel contacts.
-3. **No Rollover Detection, Auto-Recovery, or Pause Guard:** No sustained tilt/inverted detection existed to warn the player or auto-recover stuck vehicles, and pressing `R` while paused or outside active racing could trigger a reset behind the pause overlay.
-4. **Secondary Catch — Starting-Grid Downhill Creep:** During `COUNTDOWN`, only rear handbrake was applied while front wheels remained unbraked, allowing slight slope creep (`3.21 km/h`) during launch lock tests. Fixed via `holdGridBrake()`.
+## 2. Changes Implemented
 
-## 2. Solution Architecture
-
-Implemented centralized **`GameEngine.recoverPlayerVehicle(source: 'manual' | 'hud' | 'auto')`**:
-
-- **Unified entry points:** Keyboard `R`, HUD `RESET (R)` button, and automatic rollover detection all invoke the exact same `recoverPlayerVehicle()` method.
-- **State & pause guard:** Blocks execution unless `!this.paused && raceManager.getState() === 'RACING'`.
-- **Cooldown:** `1.2s` input cooldown prevents spam/repeated overlapping recovery triggers.
-- **Safe placement (`VehiclePhysics.recoverToSafePose()`):**
-  - Searches candidate slots around the closest track point across lateral lane offsets first, then steps upstream (`-8m` to `-48m`).
-  - Rejects positions overlapping static obstacles (`obs.radius + 3.2m`) or active AI opponents (`5.4m` radius).
-  - Falls back to the tracked `lastValidTrackPos` (recorded whenever upright `up.y >= 0.78`, `≥2` grounded wheels, on track) or a lifted fallback clearance if completely crowded.
-  - Computes safe ground height as `max(trackY, terrainY, lakeSurfaceY) + 1.14m` so wheels land directly in contact without dropping/bouncing.
-- **Full physical reset:** Aligns strictly upright along `sample.tangent`, zeroes linear/angular velocity, resets residual forces/torques, clears wheel engine/brake/steering/spin/slip/drift/collision/rollover states, wakes the Rapier body, and runs 2 zero-input controller updates to restore wheel contact immediately.
-- **Race preservation:** Never touches `lapTracker`, `raceManager`, AI opponents, weather, selected vehicle, nitro meter, or progression/rewards.
-- **Automatic rollover detection:** Tracks `chassisUpY < 0.38` (`~68°` tilt or inverted) while speed `< 14 m/s`, ignoring high-speed vertical launches (`contactCount === 0 && |vy| > 4.8 m/s`). Shows `OVERTURNED — PRESS R TO RESET (AUTO Xs)` after `0.45s` and auto-recovers after `2.2s` sustained rollover.
-- **Feedback & Camera:** Snaps `CameraController` immediately behind the upright vehicle and emits `vehicleRecovered` to show a crisp HUD toast (`VEHICLE RECOVERED`, `AUTO-RECOVERED ON TRACK`, or `RECOVERED (CROWDED TRACK — CLEAR ZONE)`).
-
-## 3. Exact Files Changed / Created
-
-| File | Changes |
+| File | Change Summary |
 |---|---|
-| `src/config/vehicleConfig.ts` | Added centralized `VEHICLE_CONFIG.recovery` parameters (`tiltDotThreshold`, `maxStuckSpeedMps`, `autoRecoverDelaySeconds`, `promptDelaySeconds`, `cooldownSeconds`, `minSafeClearanceY: 1.14`, `obstacleClearancePadding`, `vehicleClearanceRadius`). |
-| `src/physics/VehiclePhysics.ts` | Added `RecoveryResult`, rollover telemetry fields (`chassisUpY`, `isOverturned`, `rolloverTimerSec`, `autoRecoveryCountdownSec`, `recoveryCount`), `lastValidTrackPos` tracking, `recoverToSafePose()`, `clearWheelAndMotionState()`, `setChassisOrientation()`, and `holdGridBrake()`. |
-| `src/ai/AIRacingManager.ts` | Added zero-allocation `getOpponentPositionsXZ()` helper for AI overlap avoidance during recovery. |
-| `src/engine/GameEngine.ts` | Added centralized `recoverPlayerVehicle()`, `recoveryCooldownSec`, `vehicleRecovered` event, pause/state guard, auto-rollover trigger in `stepSimulation()`, `setVehicleOrientation()`, and `holdGridBrake()` call while `locked`. |
-| `src/ui/DrivingHud.ts` | Added `.rollover-banner` with live auto-recovery countdown display. |
-| `src/ui/styles.css` | Styled `.rollover-banner` and `[hidden]` rule. |
-| `src/main.ts` | Routed HUD `RESET (R)` button to `engine.recoverPlayerVehicle('hud')`, wired `vehicleRecovered` toast, exposed `setVehicleOrientation` and `recoverPlayerVehicle` on `window.__ICEBOUND__`. |
-| `tests/unit/m6VfxAndNitro.test.ts` | Added 5 new `VehicleTelemetry` fields to fake fixture helper. |
-| `tests/unit/vehicleRecovery.test.ts` | New Rapier unit suite verifying all 3 vehicles across upside-down, side, barrier, crowded AI, airborne, blizzard, and lap-preservation cases. |
-| `tests/e2e/icebound-recovery.spec.ts` | New E2E suite testing 5-AI heavy-snow race rollover, pause `R` guard, manual `R`, HUD `RESET (R)`, Time Trial blizzard, auto-recovery, and capturing 5 visual audit screenshots. |
-| `tests/e2e/icebound-m7.spec.ts` | Added 25 idle settle ticks before countdown false-start throttle hold. |
+| [TrackBuilder.ts](file:///d:/projects/race%20game/src/track/TrackBuilder.ts) | Fixed triangle winding to `indices.push(a, b, c); indices.push(b, d, c);` (`visUp: 1967, visDown: 0`); aligned road surface lift to `0.16m` (exact match with `ColliderBuilder.ts` `deckLift = 0.16m`); raised start/finish line strip from `+0.08m` to `+0.19m` so it renders cleanly above the track. |
+| [vehicleConfig.ts](file:///d:/projects/race%20game/src/config/vehicleConfig.ts) | Updated `VEHICLE_CONFIG.recovery`: `tiltDotThreshold: 0.46` (`~62.5°`), `cooldownSeconds: 0.85`, `stabilizationSeconds: 0.9`, `minSafeClearanceY: 1.16` (applied above actual 5-point raycasted `supportY`). |
+| [VehiclePhysics.ts](file:///d:/projects/race%20game/src/physics/VehiclePhysics.ts) | Rebuilt `recoverToSafePose()` with live `body.translation()`, 5-point Rapier `world.castRay` surface support sampling (center + 4 oriented wheel corners, `TERRAIN | TRACK | LAKE`), `world.intersectionsWithShape` overlap check against `BOUNDARY | OBSTACLE | VEHICLE`, slope divergence rejection (`<= 1.25m`), upstream search `[0, -6, -12, -20, -30, -42, -56, -72, -92]`, validated `lastValidTrackPos` fallback, explicit `'crowded-fallback'`, `world.propagateModifiedBodyPositionsToColliders()`, `prevVelocity` & controller zeroing, residual impulse zeroing after 2 settling queries, `0.9s` roll/pitch stabilization window (keeping steering yaw, braking, and ordinary collisions active), `getRecoveryDiagnostics()`, and `Math.hypot(dx, dz)` fix in `holdGridBrake()`. Added `recoveryStabilizing` & `recoveryStabilizeRemainingSec` to `VehicleTelemetry`. |
+| [GameEngine.ts](file:///d:/projects/race%20game/src/engine/GameEngine.ts) | Syncs `vehicleModel.applyState()` immediately on recovery; emits cooldown toast for manual/HUD presses during cooldown; exposes `getRecoveryDiagnostics()`. |
+| [main.ts](file:///d:/projects/race%20game/src/main.ts) | Exposes `getRecoveryDiagnostics` on `window.__ICEBOUND__` for real-browser verification. |
+| [m6VfxAndNitro.test.ts](file:///d:/projects/race%20game/tests/unit/m6VfxAndNitro.test.ts) | Added the 2 new `VehicleTelemetry` fields to the mock telemetry fixture. |
+| [vehicleRecovery.test.ts](file:///d:/projects/race%20game/tests/unit/vehicleRecovery.test.ts) | Expanded unit tests covering upward track winding, all 3 vehicles, left/right/upside-down, real dynamic AI overlap collider, banked hairpin 2s stability, rough-ice/heavy-snow/blizzard, and 5 repeated barrier recoveries. |
+| [icebound-recovery.spec.ts](file:///d:/projects/race%20game/tests/e2e/icebound-recovery.spec.ts) | Added live `getRecoveryDiagnostics()` checks, wireframe capture, 2s stability verification, 5-AI pack recovery, strict `chassisUpY < 0.25` overturned capture check, and deterministic manual `KeyR` verification (`recoveryCount === countBeforeManualR + 1`). |
 
-## 4. Remaining Limitations
+## 3. Preserved Systems & Known Limitations
 
-- Static `trackDeck` trimesh and `terrain` heightfield geometry remain unchanged; in extremely cramped multi-car pileups where every upstream slot within `48m` is occupied, recovery falls back to `crowded-fallback` with extra `+0.55m` vertical lift and notifies the player.
-- Visual wheel roll/pitch transitions snap immediately upon recovery rather than animating a flip cinematic (prioritizing instant gameplay resumption).
+- Preserved M1–M10, M8.1 vehicle profiles, lap/checkpoint/timer/AI/weather/save state, and identical `recoverPlayerVehicle()` entry point for `KeyR`, HUD `RESET (R)`, and auto-recovery.
+- `isControlsLocked()` remains `true` during the 2s `FINISHED` coast before `RESULTS` (unchanged to avoid modifying unrelated gameplay behavior).
+- `RallyTruckModel` roof/spoiler geometry still protrudes `+0.23m–0.35m` above the physics collider box (`halfHeight = 0.59m`) while unrecovered upside-down, preserving M8.1 validated inertia/mass characteristics; recovery itself always places the upright chassis cleanly above the actual surface (`clearance: 0.55–0.57m`).
+- **Automated testing runs on headless Intel UHD Graphics only.** Manual visible-browser verification (and discrete RTX 3050 `1080p @ 60 FPS` testing) remains required before final sign-off.
