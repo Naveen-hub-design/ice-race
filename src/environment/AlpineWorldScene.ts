@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { ALPINE_WORLD_CONFIG, type AtmospherePreset } from '@/config/environmentConfig';
 import { VFX_QUALITY_BUDGETS } from '@/config/vfxConfig';
 import { WEATHER_QUALITY_BUDGETS } from '@/config/weatherConfig';
-import type { GraphicsProfile } from '@/config/graphicsProfiles';
+import { getGraphicsProfile, type GraphicsProfile } from '@/config/graphicsProfiles';
 import type { Disposable } from '@/core/Disposable';
 import { AtmosphereSystem } from '@/environment/AtmosphereSystem';
 import type { WeatherFrameSnapshot } from '@/environment/WeatherSystem';
@@ -146,9 +146,10 @@ export class AlpineWorldScene implements Disposable {
       (mat) => this.shadows.setupMaterial(mat),
       'inner',
     );
+    const outerShaderProfile = { ...getGraphicsProfile('LOW'), atmosphere: profile.atmosphere, fogDensityScale: profile.fogDensityScale };
     this.outerTerrainMaterial = new AlpineTerrainMaterial(
       preset,
-      profile,
+      outerShaderProfile,
       this.atmosphere.sunDirection,
       undefined,
       'outer',
@@ -286,7 +287,11 @@ export class AlpineWorldScene implements Disposable {
     this.atmosphere.applyPreset(preset);
     this.shadows.applyAtmosphere(preset, profile);
     this.innerTerrainMaterial.applyAtmosphere(preset, this.atmosphere.sunDirection, profile);
-    this.outerTerrainMaterial.applyAtmosphere(preset, this.atmosphere.sunDirection, profile);
+    this.outerTerrainMaterial.applyAtmosphere(preset, this.atmosphere.sunDirection, {
+      ...getGraphicsProfile('LOW'),
+      atmosphere: profile.atmosphere,
+      fogDensityScale: profile.fogDensityScale,
+    });
     this.frozenLake.applyAtmosphere(preset, this.atmosphere.sunDirection);
     this.props.applyAtmosphere(preset, this.atmosphere.sunDirection);
     this.mist.applyAtmosphere(preset, this.atmosphere.sunDirection);
@@ -347,7 +352,10 @@ export class AlpineWorldScene implements Disposable {
       }
     }
 
-    this.outerTerrainMaterial.applyProfile(profile, preset);
+    this.outerTerrainMaterial.applyProfile(
+      { ...getGraphicsProfile('LOW'), atmosphere: profile.atmosphere, fogDensityScale: profile.fogDensityScale },
+      preset,
+    );
     this.frozenLake.applyProfile(profile);
     this.mist.rebuild(profile, this.props.getGlacierAnchors());
 

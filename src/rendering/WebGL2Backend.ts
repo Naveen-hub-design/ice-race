@@ -158,12 +158,12 @@ export class WebGL2Backend implements IRenderBackend {
     this.setDisplayAndRenderSize(safeW, safeH, Math.round(safeW * effRatio), Math.round(safeH * effRatio));
   }
 
-  public applyProfile(profile: GraphicsProfile, dynamicScale: number): void {
+  public applyProfile(profile: GraphicsProfile, _dynamicScale: number): void {
     this.renderer.shadowMap.enabled = profile.shadows.enabled;
     this.renderer.shadowMap.type = SHADOW_MAP_TYPE[profile.shadows.type];
     this.renderer.toneMapping = TONE_MAPPING_TYPE[profile.postProcessing.toneMapping];
     this.renderer.toneMappingExposure = profile.postProcessing.exposure;
-    this.resize(this.widthValue, this.heightValue, profile, dynamicScale);
+    // Display/render sizing is owned by GameEngine.applyDisplaySettings() in CSS px to avoid physical-px double-scaling.
   }
 
   public setExposure(exposure: number): void {

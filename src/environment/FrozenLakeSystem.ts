@@ -166,11 +166,12 @@ const FrozenLakeReflectorShader = {
       if (uEnableCracks > 0.5 && crackFade > 0.01) {
         vec2 cUv = vWorldPos.xz * 0.068;
         vec2 pDir = viewDir.xz / max(viewDir.y + 0.42, 0.42);
-        int clampedSteps = uParallaxSteps > 6 ? 6 : (uParallaxSteps < 1 ? 1 : uParallaxSteps);
+        int distCap = camDist > 260.0 ? 1 : (camDist > 150.0 ? 2 : 4);
+        int clampedSteps = uParallaxSteps > distCap ? distCap : (uParallaxSteps < 1 ? 1 : uParallaxSteps);
         float steps = float(clampedSteps);
-        bool useBranch = uSecondaryCracks > 0.5 && camDist < 240.0;
+        bool useBranch = uSecondaryCracks > 0.5 && camDist < 190.0;
 
-        for (int i = 0; i < 6; i++) {
+        for (int i = 0; i < 4; i++) {
           if (i >= clampedSteps) break;
           float t = (float(i) + 0.5) / steps;
           float depthAtten = (1.0 - t) * (1.0 - t * 0.35);
@@ -421,8 +422,9 @@ export class FrozenLakeSystem implements Disposable {
       const dist = camera.position.distanceTo(lakeCenter);
       if (dist > this.maxDistance && this.reflectionRenders > 0) return;
 
-      // Distance-adaptive cadence: halve reflection update rate when far from the shoreline.
-      const effectiveInterval = dist > 240 ? this.updateIntervalFrames * 2 : this.updateIntervalFrames;
+      // Distance-adaptive cadence: crisp near shoreline, lower overhead across the valley.
+      const effectiveInterval =
+        dist > 280 ? this.updateIntervalFrames * 3 : dist > 140 ? this.updateIntervalFrames * 2 : this.updateIntervalFrames;
       this.frameCounter++;
       this.framesSinceRender++;
 

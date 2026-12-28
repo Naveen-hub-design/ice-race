@@ -196,19 +196,17 @@ export class AlpineTerrainMaterial {
           ${GLSL_NOISE_CORE}
           ${GLSL_HEIGHT_FOG}
 
-          // Frequency 1: Large-scale wind-carved directional sastrugi ridges.
+          // Frequency 1: Large-scale wind-carved directional sastrugi ridges (2-octave fbm, zero redundant warp).
           float ib_sastrugiMacro(vec2 xz) {
             vec2 windUv = vec2(xz.x * 0.048 + xz.y * 0.022, xz.y * 0.135 - xz.x * 0.042);
-            vec2 warped = ib_domainWarp(windUv * 0.45, 0.72);
-            float ridge = sin(windUv.y * 1.85 + ib_fbm(warped, 2) * 3.8) * 0.5 + 0.5;
+            float ridge = sin(windUv.y * 1.85 + ib_fbm(windUv * 0.45, 2) * 3.6) * 0.5 + 0.5;
             // Asymmetric sharp windward / gentle leeward snow drift crest.
             return pow(clamp(ridge, 0.0, 1.0), 1.35);
           }
 
-          // Frequency 2: Medium-scale snow deformation & wind pockets.
-          float ib_snowDeformMed(vec2 xz) {
-            vec2 w = ib_domainWarp(xz * 0.075, 0.55);
-            return ib_fbm(w * 2.1, max(2, uDetailOctaves - 1));
+          // Frequency 2: Lightweight medium-scale snow deformation (domain-matched with alpMedium for unbiased normal diffs).
+          float ib_snowDeformMed(vec2 medUv) {
+            return ib_fbm(medUv, 2);
           }
 
           // Frequency 3: Fine micro-grain crystalline snow surface height.
@@ -227,7 +225,8 @@ export class AlpineTerrainMaterial {
 
           vec2 alpWarpMacro = ib_domainWarp(vAlpWorldPos.xz * 0.011, 0.85);
           float alpMacro = ib_fbm(alpWarpMacro, 3);
-          float alpMedium = ib_fbm(vAlpWorldPos.xz * 0.052 + vec2(alpMacro * 0.7, -alpMacro * 0.5), min(uDetailOctaves, 4));
+          vec2 alpMedUv = vAlpWorldPos.xz * 0.052 + vec2(alpMacro * 0.7, -alpMacro * 0.5);
+          float alpMedium = ib_snowDeformMed(alpMedUv);
           float alpGrain = ib_noise2(vAlpWorldPos.xz * 1.6);
 
           // Wind-direction snow drift modulation across terrain.
@@ -293,32 +292,37 @@ export class AlpineTerrainMaterial {
           float alpFadeMacro = 1.0 - smoothstep(uDetailFadeStart, uDetailFadeEnd, alpCamDist);
           if (alpFadeMacro > 0.01) {
             vec3 pertWorld = vec3(0.0);
-            // Layer 1: Large-scale wind-carved sastrugi ridges.
-            float e1 = 0.55;
-            float mC = ib_sastrugiMacro(vAlpWorldPos.xz);
-            float mX = ib_sastrugiMacro(vAlpWorldPos.xz + vec2(e1, 0.0));
-            float mZ = ib_sastrugiMacro(vAlpWorldPos.xz + vec2(0.0, e1));
-            pertWorld += vec3((mC - mX) * 0.52, 0.0, (mC - mZ) * 0.52) * snowWeight * alpFadeMacro;
+            // Layer 1: Large-scale wind-carved sastrugi ridges (reuses alpSastrugiVal center tap!).
+            if (snowWeight > 0.02) {
+              float e1 = 0.55;
+              float mC = alpSastrugiVal;
+              float mX = ib_sastrugiMacro(vAlpWorldPos.xz + vec2(e1, 0.0));
+              float mZ = ib_sastrugiMacro(vAlpWorldPos.xz + vec2(0.0, e1));
+              pertWorld += vec3((mC - mX) * 0.52, 0.0, (mC - mZ) * 0.52) * snowWeight * alpFadeMacro;
+            }
 
-            // Layer 2: Medium snow deformation & granite strata relief (MEDIUM / HIGH / ULTRA).
+            // Layer 2: Medium snow deformation & granite strata relief (branch-gated by material weight!).
             if (uNormalLayers >= 2) {
               float alpFadeMed = 1.0 - smoothstep(uDetailFadeStart * 0.65, uDetailFadeEnd * 0.62, alpCamDist);
               if (alpFadeMed > 0.01) {
                 float e2 = 0.28;
-                float dC = ib_snowDeformMed(vAlpWorldPos.xz);
-                float dX = ib_snowDeformMed(vAlpWorldPos.xz + vec2(e2, 0.0));
-                float dZ = ib_snowDeformMed(vAlpWorldPos.xz + vec2(0.0, e2));
-                pertWorld += vec3((dC - dX) * 0.34, 0.0, (dC - dZ) * 0.34) * snowWeight * alpFadeMed;
-
-                float rC = ib_ridged(vAlpWorldPos.xz * 0.085, 3);
-                float rX = ib_ridged(vAlpWorldPos.xz * 0.085 + vec2(e2, 0.0), 3);
-                float rZ = ib_ridged(vAlpWorldPos.xz * 0.085 + vec2(0.0, e2), 3);
-                pertWorld += vec3((rC - rX) * 0.88, 0.0, (rC - rZ) * 0.88) * rockWeight * alpFadeMed;
+                if (snowWeight > 0.02) {
+                  float dC = alpMedium;
+                  float dX = ib_snowDeformMed(alpMedUv + vec2(e2 * 0.052, 0.0));
+                  float dZ = ib_snowDeformMed(alpMedUv + vec2(0.0, e2 * 0.052));
+                  pertWorld += vec3((dC - dX) * 0.34, 0.0, (dC - dZ) * 0.34) * snowWeight * alpFadeMed;
+                }
+                if (rockWeight > 0.02) {
+                  float rC = ib_ridged(vAlpWorldPos.xz * 0.085, 2);
+                  float rX = ib_ridged(vAlpWorldPos.xz * 0.085 + vec2(e2, 0.0), 2);
+                  float rZ = ib_ridged(vAlpWorldPos.xz * 0.085 + vec2(0.0, e2), 2);
+                  pertWorld += vec3((rC - rX) * 0.88, 0.0, (rC - rZ) * 0.88) * rockWeight * alpFadeMed;
+                }
               }
             }
 
-            // Layer 3: Fine snow grain micro-normal (HIGH / ULTRA close-up).
-            if (uNormalLayers >= 3) {
+            // Layer 3: Fine snow grain micro-normal (HIGH / ULTRA close-up, snow-only!).
+            if (uNormalLayers >= 3 && snowWeight > 0.02) {
               float alpFadeFine = 1.0 - smoothstep(18.0, 95.0, alpCamDist);
               if (alpFadeFine > 0.01) {
                 float e3 = 0.09;
@@ -351,7 +355,7 @@ export class AlpineTerrainMaterial {
             gl_FragColor.rgb += uSssColor * backLit * ridgeThin * (0.08 + fresnelEdge * 0.18);
           }
 
-          if (uEnableSparkle > 0.5 && alpDistOut < 190.0) {
+          if (uEnableSparkle > 0.5 && alpDistOut < 190.0 && alpSlopeOut < 0.38) {
             float fadeSp = 1.0 - smoothstep(35.0, 190.0, alpDistOut);
             vec2 spWarp = vAlpWorldPos.xz * 7.2 + vec2(ib_noise2(vAlpWorldPos.xz * 0.85) * 3.4, ib_noise2(vAlpWorldPos.xz * 1.1 + 7.1) * 3.4);
             vec2 spCell = floor(spWarp);
